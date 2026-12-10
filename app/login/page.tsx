@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { useAppStore } from '@/lib/store';
@@ -8,59 +8,148 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Lock, Mail, Compass, Loader2 } from 'lucide-react';
+import { Lock, Mail, Compass, Loader2, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
+
+function getSafeRedirectTarget(rawTarget: string | null): string {
+  if (!rawTarget || !rawTarget.startsWith('/') || rawTarget.startsWith('//')) {
+    return '/dashboard';
+  }
+  return rawTarget;
+}
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [redirectTarget, setRedirectTarget] = useState('/dashboard');
 
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const fetchUserData = useAppStore((state) => state.fetchUserData);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlError = params.get('error');
+    const redirectedFrom = params.get('redirectedFrom');
+
+    if (redirectedFrom) {
+      setRedirectTarget(getSafeRedirectTarget(redirectedFrom));
+    }
+
+    if (urlError) {
+      const friendly =
+        urlError === 'auth_callback_failed'
+          ? 'Authentication failed. Please try signing in again.'
+          : urlError;
+      setErrorMessage(friendly);
+      toast.error(friendly);
+    }
+  }, []);
+
+  const isEmailNotConfirmed =
+    errorMessage?.toLowerCase().includes('email not confirmed') ?? false;
+
+  const handleResendConfirmation = async () => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      toast.error('Enter your email address first.');
+      return;
+    }
+
+    setResending(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback`,
+        },
+      });
+      if (error) {
+        toast.error(error.message);
+      } else {
+        toast.success('Confirmation email resent! Please check your inbox.');
+      }
+    } catch {
+      toast.error('Failed to resend confirmation email.');
+    } finally {
+      setResending(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || !password) {
-      toast.error('Please enter both email and password.');
+    setErrorMessage(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      const msg = 'Please enter both email and password.';
+      setErrorMessage(msg);
+      toast.error(msg);
       return;
     }
 
     setLoading(true);
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
+
       if (error) {
-        toast.error(error.message);
-      } else {
-        toast.success('Logged in successfully!');
-        // Fetch user data before navigating so store is ready
-        await fetchUserData();
-        // Hard redirect so middleware re-reads the fresh session cookie
-        window.location.href = '/dashboard';
+        const friendlyError = error.message.toLowerCase().includes('failed to fetch')
+          ? 'Cannot reach Supabase server. Check NEXT_PUBLIC_SUPABASE_URL in .env.local or your internet connection.'
+          : error.message;
+        setErrorMessage(friendlyError);
+        toast.error(friendlyError);
+        setLoading(false);
+        return;
       }
-    } catch (err) {
-      toast.error('An unexpected error occurred.');
-    } finally {
+
+      if (!data.session) {
+        const msg = 'Unable to start a session. Please try again.';
+        setErrorMessage(msg);
+        toast.error(msg);
+        setLoading(false);
+        return;
+      }
+
+      toast.success('Logged in successfully!');
+      // Fetch user data before navigating so store is ready
+      await fetchUserData();
+      // Hard redirect so middleware re-reads the fresh session cookie
+      window.location.href = redirectTarget;
+    } catch {
+      const msg = 'An unexpected error occurred.';
+      setErrorMessage(msg);
+      toast.error(msg);
       setLoading(false);
     }
   };
 
   const handleGoogleLogin = async () => {
+    setErrorMessage(null);
     setGoogleLoading(true);
     try {
+      const callbackUrl = `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTarget)}`;
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
+          redirectTo: callbackUrl,
         },
       });
       if (error) {
+        setErrorMessage(error.message);
         toast.error(error.message);
+        setGoogleLoading(false);
       }
-    } catch (err) {
-      toast.error('An unexpected error occurred during Google Sign-in.');
-    } finally {
+    } catch {
+      const msg = 'An unexpected error occurred during Google Sign-in.';
+      setErrorMessage(msg);
+      toast.error(msg);
       setGoogleLoading(false);
     }
   };
@@ -84,6 +173,25 @@ export default function LoginPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-4">
+          {errorMessage && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200 space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{errorMessage}</span>
+              </div>
+              {isEmailNotConfirmed && (
+                <button
+                  type="button"
+                  onClick={handleResendConfirmation}
+                  disabled={resending}
+                  className="text-xs font-semibold text-primary hover:underline disabled:opacity-50"
+                >
+                  {resending ? 'Resending confirmation...' : 'Resend confirmation email'}
+                </button>
+              )}
+            </div>
+          )}
+
           <form onSubmit={handleLogin} className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="email" className="text-xs font-semibold text-slate-300">
@@ -94,6 +202,7 @@ export default function LoginPage() {
                 <Input
                   id="email"
                   type="email"
+                  autoComplete="email"
                   placeholder="name@example.com"
                   className="pl-9 bg-slate-950/40 border-white/10 focus:border-primary/50 text-white"
                   value={email}
@@ -120,6 +229,7 @@ export default function LoginPage() {
                 <Input
                   id="password"
                   type="password"
+                  autoComplete="current-password"
                   placeholder="••••••••"
                   className="pl-9 bg-slate-950/40 border-white/10 focus:border-primary/50 text-white"
                   value={password}
@@ -155,6 +265,7 @@ export default function LoginPage() {
           </div>
 
           <Button
+            type="button"
             variant="outline"
             className="w-full border-white/10 hover:bg-white/5 font-semibold text-slate-300 flex items-center justify-center gap-2"
             onClick={handleGoogleLogin}

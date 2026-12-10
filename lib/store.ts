@@ -6,7 +6,13 @@ import { quotes } from './quotes';
 import { createClient } from './supabase/client';
 import { mapToSnake, mapToCamel } from './supabase/utils';
 
-const supabase = createClient();
+const supabase = new Proxy({} as ReturnType<typeof createClient>, {
+  get(_target, prop) {
+    const client = createClient();
+    const value = (client as any)[prop];
+    return typeof value === 'function' ? value.bind(client) : value;
+  },
+});
 import {
   Transaction,
   Debt,

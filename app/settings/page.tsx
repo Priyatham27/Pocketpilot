@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { Settings, Sun, Moon, Monitor, Download, Upload, Trash2, Database, Palette, User } from 'lucide-react';
 import { getCurrentDate } from '@/lib/store';
@@ -31,7 +31,6 @@ import { MainLayout } from '@/components/main-layout';
 import { useAppStore } from '@/lib/store';
 import { currencyNames } from '@/lib/currency';
 import { toast } from 'sonner';
-import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 
 export default function SettingsPage() {
@@ -42,28 +41,34 @@ export default function SettingsPage() {
   const importData = useAppStore((state) => state.importData);
   const clearAllData = useAppStore((state) => state.clearAllData);
 
-  const router = useRouter();
+  const clearUserData = useAppStore((state) => state.clearUserData);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [user, setUser] = useState<any>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   React.useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      setUser(user);
-    });
-  }, []);
+    supabase.auth
+      .getUser()
+      .then(({ data: { user } }) => {
+        setUser(user);
+      })
+      .catch((err) => {
+        console.error('Failed to fetch current user in settings:', err);
+      });
+  }, [supabase]);
 
   const handleSignOut = async () => {
     if (confirm('Are you sure you want to sign out?')) {
       const { error } = await supabase.auth.signOut();
       if (error) {
-        toast.error(error.message);
-      } else {
-        toast.success('Signed out successfully.');
-        router.push('/login');
+        await supabase.auth.signOut({ scope: 'local' });
       }
+      clearUserData();
+      toast.success('Signed out successfully.');
+      window.location.href = '/login';
     }
   };
 
@@ -75,9 +80,13 @@ export default function SettingsPage() {
           // Deleting from user_profiles will trigger ON DELETE CASCADE deletes for all other user rows
           await supabase.from('user_profiles').delete().eq('id', user.id);
         }
-        await supabase.auth.signOut();
+        const { error } = await supabase.auth.signOut();
+        if (error) {
+          await supabase.auth.signOut({ scope: 'local' });
+        }
+        clearUserData();
         toast.success('Your account and personal data have been purged successfully.');
-        router.push('/login');
+        window.location.href = '/login';
       } catch (err) {
         toast.error('An error occurred during account deletion.');
       } finally {

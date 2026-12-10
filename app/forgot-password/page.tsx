@@ -1,43 +1,53 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Mail, Compass, Loader2 } from 'lucide-react';
+import { Mail, Compass, Loader2, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email) {
-      toast.error('Email address is required.');
+    setErrorMessage(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      const msg = 'Email address is required.';
+      setErrorMessage(msg);
+      toast.error(msg);
       return;
     }
 
     setLoading(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
         redirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
       });
 
       if (error) {
+        setErrorMessage(error.message);
         toast.error(error.message);
       } else {
+        setEmail(trimmedEmail);
         setSuccess(true);
         toast.success('Password reset link sent to your email.');
       }
-    } catch (err) {
-      toast.error('An unexpected error occurred.');
+    } catch {
+      const msg = 'An unexpected error occurred.';
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -62,6 +72,12 @@ export default function ForgotPasswordPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-4">
+          {errorMessage && !success && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{errorMessage}</span>
+            </div>
+          )}
           {success ? (
             <div className="text-center space-y-4 py-4">
               <p className="text-sm text-slate-300 leading-relaxed">
